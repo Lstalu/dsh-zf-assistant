@@ -23,7 +23,7 @@ DeepSeek Harness（DSH）的设备调试插件：经 **WiFi(TCP/UDP)** 或 **串
 `json`（含图像）、`custom`（自定义二进制帧）、`zf`（逐飞 `0xAA` 示波器帧 / `0x55` 参数帧）、`text`（单片机 printf 的键值行，如 `L:0, R:0, Kp:13.0`）。
 
 ### AI 工具
-`mcu_connect / mcu_disconnect / mcu_status / mcu_send / mcu_read_wave`（含每通道 min/max/mean/std/last 指标）`/ mcu_capture_img / mcu_list_ports`。
+`mcu_connect / mcu_disconnect / mcu_status / mcu_send / mcu_read_wave`（含每通道 min/max/mean/std/last 指标）`/ mcu_capture_img / mcu_list_ports / mcu_scope_read / mcu_scope_list`。
 
 ## 安装
 
@@ -91,6 +91,16 @@ L:0, R:0, GL:113, GR:127, Kp:13.0, Ki:0.9, Kd:0.0, ch:1.2
 参数调试面板与示波器通道按钮会显示这些名称（`cfg.channelNames`，可在面板「通道」数设为 7 后看到全部）。
 
 ## 开发
+```powershell
+npm test                         # 显式清单：协议、传输、工具输出契约、客户端装载，再跑示波器存储冒烟
+node test/scope-store.smoke.mjs  # 单跑示波器存储 20 项冒烟
+node tools/sim-text.mjs 39501    # 手工模拟器：本机 TCP 定时发 printf 键值行（不纳入自动测试）
 ```
-node --test            # 协议与传输集成测试
-```
+
+- 依赖范围：Cordis 4.x、`@deepseek-ai/dsh-tools` 0.2.1-rc.5–0.3.x。已在 DSH 0.3.0-rc.5 的
+  `defineTool` 与 `validateJsonSchemaValue` 下跑工具注册/输出校验冒烟。
+- `node tools/check-client-served.mjs http://127.0.0.1:<PORT>` 是连到正在运行的宿主检查
+  前端资源的**手工探针**，不在单测中执行（默认端口只是示例，可能需要鉴权，未必可用）。
+- 手工探针与 TCP 模拟器放在 `tools/`，避免 `node --test` 自动发现 `test/` 下的常驻脚本后挂起。
+- 自动化单测不依赖真实 COM 设备；`test/serial.test.mjs` 只验证 PowerShell `System.IO.Ports`
+  能枚举本机端口。真实串口收发与浏览器内浮窗交互仍需实机验证。

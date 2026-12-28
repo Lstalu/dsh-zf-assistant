@@ -5,7 +5,7 @@
 // 返回值里多一个未声明字段、或出现 null / NaN / Infinity，都会抛 ToolOutputError，
 // 现象是工具调用直接失败并回报 "tool output invalid: ... is not a declared property"。
 //
-// 覆盖：七个 mcu_* 工具的失败分支 + 一条 TCP 环回全链路（连接→收帧→状态/波形/图像/下发）。
+// 覆盖：九个 mcu_* 工具的输出契约、失败分支 + 一条 TCP 环回全链路（连接→收帧→状态/波形/图像/下发）。
 import test from 'node:test'
 import assert from 'node:assert'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
@@ -38,8 +38,8 @@ async function call(name, args) {
   return value
 }
 
-test('七个工具都注册了，且都声明了 output.schema', () => {
-  for (const name of ['mcu_connect', 'mcu_disconnect', 'mcu_status', 'mcu_send', 'mcu_read_wave', 'mcu_capture_img', 'mcu_list_ports']) {
+test('九个工具都注册了，且都声明了 output.schema', () => {
+  for (const name of ['mcu_connect', 'mcu_disconnect', 'mcu_status', 'mcu_send', 'mcu_read_wave', 'mcu_capture_img', 'mcu_list_ports', 'mcu_scope_read', 'mcu_scope_list']) {
     assert.ok(registered.has(name), '缺少工具：' + name)
     assert.ok(registered.get(name).output.schema, name + ' 没有 output.schema')
   }
@@ -92,6 +92,16 @@ test('mcu_list_ports 输出合规（真实调用一次串口枚举）', async ()
   const r = await call('mcu_list_ports')
   assert.equal(typeof r.ok, 'boolean')
   assert.ok(Array.isArray(r.ports))
+  assert.equal('descriptions' in r, false, '面板专用的 descriptions 不能进入工具输出')
+})
+
+test('示波器工具的空仓库输出合规', async () => {
+  const s = await call('mcu_scope_read')
+  assert.equal(s.ok, false)
+  const l = await call('mcu_scope_list')
+  assert.equal(l.ok, true)
+  assert.equal(l.count, 0)
+  assert.deepEqual(l.items, [])
 })
 
 test('TCP 环回：连接 → 收帧 → 状态/波形/图像/下发全部合规', async () => {

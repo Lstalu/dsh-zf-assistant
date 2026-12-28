@@ -3,6 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createTransport } from './lib/transport.mjs'
 import { createProtocol } from './lib/protocol.mjs'
 import { DataBuffer } from './lib/buffer.mjs'
+import { createScopeStore } from './lib/scope-store.mjs'
 import { listPorts, listIps } from './lib/serial.mjs'
 
 const name = 'zf-assistant'
@@ -20,9 +21,71 @@ const state = {
   sendCount: 0,
   // 协议层可观测性：收到字节 ≠ 解析出样本。字节在涨而 parsed 不涨，就说明协议不匹配。
   feed: { parsed: 0, errors: 0, lastError: '' },
-  // 前端示波器「加载数据」推上来的波形（只在内存，重启即失）：{ name, waves:[{t, ch:[]}], at }
-  importedScope: null,
+  // 面板 UI 配置的宿主侧副本：agent 在后台改，前端轮询到 ver 变了就应用。
+  // 与 state.config（本次连接的运行时配置）分开：UI 配置跨连接、跨重启保留在面板侧。
+  uiConfig: {},
+  uiConfigVer: 0,
+  uiConfigSource: '',
   createdAt: Date.now(),
+}
+
+// ---------- 面板 UI 配置（宿主侧权威副本） ----------
+// 只接受已知键，防止 agent 随手塞垃圾字段把前端配置撑坏。
+const UI_CFG_KEYS = [
+  'mode', 'transport', 'host', 'port', 'protocol', 'channelCount',
+  'com', 'baud', 'dataBits', 'stopBits', 'parity', 'flowControl',
+  'fields', 'frame', 'writeFormat', 'channelNames',
+  'consoleAscii', 'consoleTimestamp', 'sendHex', 'autoSendMs',
+  'scopeAuto', 'remoteHost', 'remotePort',
+]
+
+function sanitizeUiConfig(patch) {
+  const out = {}
+  if (!patch || typeof patch !== 'object') return out
+  for (const k of UI_CFG_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(patch, k)) continue
+    const v = patch[k]
+    if (v === undefined || v === null) continue
+    if (['port', 'channelCount', 'baud', 'dataBits', 'autoSendMs', 'remotePort'].includes(k)) {
+      const n = Number(v)
+      if (Number.isFinite(n)) out[k] = n
+      continue
+    }
+    if (['consoleAscii', 'consoleTimestamp', 'sendHex', 'scopeAuto'].includes(k)) { out[k] = !!v; continue }
+    if (k === 'channelNames') { if (Array.isArray(v)) out[k] = v.map((s) => String(s)); continue }
+    if (k === 'frame') { if (typeof v === 'object') out[k] = v; continue }
+    out[k] = String(v)
+  }
+  return out
+}
+
+function uiConfigView(after = -1) {
+  const changed = state.uiConfigVer > after
+  return {
+    ok: true,
+    ver: state.uiConfigVer,
+    source: state.uiConfigSource,
+    changed,
+    config: changed ? Object.assign({}, state.uiConfig) : null,
+  }
+}
+
+function updateUiConfig(patch, source = 'agent') {
+  const clean = sanitizeUiConfig(patch)
+  const keys = Object.keys(clean)
+  if (!keys.length) {
+    return { ok: false, message: '没有可接受的配置键（可用: ' + UI_CFG_KEYS.join(', ') + '）', accepted: [] }
+  }
+  Object.assign(state.uiConfig, clean)
+  state.uiConfigVer += 1
+  state.uiConfigSource = String(source || 'agent')
+  return {
+    ok: true,
+    accepted: keys,
+    ver: state.uiConfigVer,
+    source: state.uiConfigSource,
+    config: Object.assign({}, state.uiConfig),
+  }
 }
 
 function resetState(keepStream = false) {
@@ -133,31 +196,10 @@ function disconnect() {
   return { ok: true, message: '已断开' }
 }
 
-const r3 = (x) => Math.round(Number(x) * 1000) / 1000
-
-// 前端示波器「加载数据」推上来的波形摘要：每通道统计 + 可选抽样点
-function scopeSummary(sample = 0) {
-  const s = state.importedScope
-  if (!s || !Array.isArray(s.waves) || !s.waves.length) {
-    return { ok: false, message: '没有导入的波形：请在前端示波器点「加载数据」' }
-  }
-  const waves = s.waves
-  const nCh = Math.max(1, ...waves.map((w) => (Array.isArray(w.ch) ? w.ch.length : 0)))
-  const stats = []
-  for (let k = 0; k < nCh; k++) {
-    const ys = waves.map((w) => Number(w.ch && w.ch[k]) || 0)
-    const n = ys.length
-    const mean = ys.reduce((a, b) => a + b, 0) / n
-    const varr = ys.reduce((a, b) => a + (b - mean) * (b - mean), 0) / n
-    let mn = Infinity, mx = -Infinity
-    for (const v of ys) { if (v < mn) mn = v; if (v > mx) mx = v }
-    stats.push({ ch: k, n, min: r3(mn), max: r3(mx), mean: r3(mean), std: r3(Math.sqrt(varr)), last: r3(ys[n - 1]) })
-  }
-  const out = { ok: true, name: s.name, at: s.at, points: waves.length, channels: nCh, stats }
-  const n = Math.max(0, Math.min(2000, Number(sample) || 0))
-  if (n > 0) out.sample = waves.slice(-n)
-  return out
-}
+// ---------- 示波器波形仓库（前端导入 + 助手推送共用） ----------
+// 波形只是运行时快照：按 name 存内存、seq 单调递增，前端只在 seq 变化时取一次点数据。
+const scopeStore = createScopeStore({ keep: 8 })
+const scopeSummary = (sample = 0, name = '') => scopeStore.summary(sample, name)
 
 function status() {
   const t = state.transport ? state.transport.status() : null
@@ -450,20 +492,27 @@ function apply(ctx) {
       schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true }, ports: { type: 'array' }, error: { type: 'string' } } },
       render(args, value) { return [{ type: 'text', text: value.ok ? ('可用串口: ' + (value.ports.length ? value.ports.join(', ') : '无') ) : ('枚举失败: ' + (value.error || '')) }] },
     },
-    async execute() { return listPorts() },
+    // listPorts() 还会回传面板用的 descriptions；工具输出契约只允许 ok/ports/error。
+    async execute() {
+      const r = await listPorts()
+      return r.ok
+        ? { ok: true, ports: r.ports }
+        : { ok: false, ports: [], error: r.error || r.message || '枚举串口失败' }
+    },
   }))
 
   makeTool(defineTool({
     name: 'mcu_scope_read',
-    description: '读取前端示波器「加载数据」导入的波形（CSV），返回每通道统计（min/max/mean/std/last）与可选抽样点，用于让助手分析同一份波形。未导入时返回 ok:false。',
+    description: '读取示波器一侧的波形：前端「加载数据」导入的 CSV，或助手 /api/scope/import 推送的片段。返回每通道统计（min/max/mean/std/last）与可选抽样点。name 省略时取最近一份；未导入时返回 ok:false。',
     parameters: {
-      sample: { type: 'number', description: '返回最近多少个采样点，0 表示只要统计（默认 0，最多 2000）' },
+      sample: { type: 'number', description: '返回最近多少个采样点，0 表示只要统计（默认 0，最多 20000）' },
+      name: { type: 'string', description: '指定波形名（省略=最近一份）；可用 mcu_scope_list 查看全部' },
     },
     output: {
       schema: { type: 'object', additionalProperties: true, properties: { ok: { type: 'boolean', required: true } } },
       render(args, value) {
         if (!value || !value.ok) return [{ type: 'text', text: '未导入波形：' + ((value && value.message) || '') }]
-        const lines = ['导入波形: ' + value.name + '  点数: ' + value.points + '  通道: ' + value.channels]
+        const lines = ['导入波形: ' + value.name + '  来源: ' + (value.from || 'client') + '  点数: ' + value.points + '  通道: ' + value.channels]
         for (const s of value.stats || []) {
           lines.push('ch' + s.ch + '  min ' + s.min + '  max ' + s.max + '  mean ' + s.mean + '  std ' + s.std + '  last ' + s.last)
         }
@@ -478,7 +527,31 @@ function apply(ctx) {
         return [{ type: 'text', text: lines.join('\n') }]
       },
     },
-    async execute(args) { return scopeSummary(Number((args && args.sample) || 0)) },
+    async execute(args) { return scopeSummary(Number((args && args.sample) || 0), (args && args.name) || '') },
+  }))
+
+  // 列出示波器侧现有的全部波形（导入 + 助手推送），便于指名读取
+  makeTool(defineTool({
+    name: 'mcu_scope_list',
+    description: '列出示波器侧当前的波形来源：用户导入的 CSV 与助手推送的片段（名字、来源、点数、时间、序号）。配合 mcu_scope_read 的 name 参数指名读取。',
+    parameters: {},
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: {
+        ok: { type: 'boolean', required: true },
+        count: { type: 'number', required: true },
+        items: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      } },
+      render(args, value) {
+        if (!value || !value.items || !value.items.length) return [{ type: 'text', text: '示波器侧还没有任何波形（0 份）' }]
+        const lines = ['共 ' + value.count + ' 份：']
+        for (const it of value.items) {
+          const age = Math.max(0, Math.round((Date.now() - it.at) / 1000))
+          lines.push('· ' + it.name + '  [' + it.from + ']  ' + it.points + ' 点  ' + age + 's 前  seq=' + it.seq)
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    async execute() { return scopeStore.list() },
   }))
 
   // ---------- /seekfree-api/* REST + poll 流 ----------
@@ -523,20 +596,34 @@ function apply(ctx) {
       const url = new URL(req.url, 'http://x')
       return consoleDump(Number(url.searchParams.get('n') || 100))
     }) })
-    // 前端示波器「加载数据」把波形推上来，助手侧通过 mcu_scope_read 读同一份
+    // 前端示波器「加载数据」把波形推上来；助手也走同一入口推送监控片段。
+    // 同名覆盖、seq 递增，前端据 seq 判断有无新数据（避免每 1.5s 重绘打断缩放）。
     webServer.register({ kind: 'exact', path: '/seekfree-api/scope/import', handler: route('POST', async (a) => {
-      const waves = Array.isArray(a && a.waves) ? a.waves : []
-      if (!waves.length) return { ok: false, message: 'waves 为空' }
-      state.importedScope = {
-        name: String((a && a.name) || 'scope.csv'),
-        waves,
-        at: Date.now(),
-      }
-      return { ok: true, name: state.importedScope.name, count: waves.length }
+      return scopeStore.importWaves((a && a.name) || 'scope.csv', (a && a.waves) || [], (a && a.from) || 'client')
     }) })
+    // 前端轮询：只回 seq 头，seq 变了才带点数据（否则每秒几 MB）
+    webServer.register({ kind: 'exact', path: '/seekfree-api/scope/latest', handler: route('GET', async (a, req) => {
+      const url = new URL(req.url, 'http://x')
+      return scopeStore.head(Number(url.searchParams.get('after') || -1), Number(url.searchParams.get('sample') || 0))
+    }) })
+    // 兼容旧入口：最近一份的完整摘要（含每通道统计）
     webServer.register({ kind: 'exact', path: '/seekfree-api/scope/imported', handler: route('GET', async (a, req) => {
       const url = new URL(req.url, 'http://x')
-      return scopeSummary(Number(url.searchParams.get('sample') || 0))
+      return scopeSummary(Number(url.searchParams.get('sample') || 0), url.searchParams.get('name') || '')
+    }) })
+    // 列出所有已导入/已推送的波形（名字、来源、点数、时间、序号）
+    webServer.register({ kind: 'exact', path: '/seekfree-api/scope/list', handler: route('GET', async () => scopeStore.list()) })
+    // 面板 UI 配置：GET 拿当前副本（?after=ver 只回变更），POST 由前端或 agent 写入。
+    // 前端每次改下拉框也会 POST 回来，宿主侧永远是最后一份权威副本。
+    webServer.register({ kind: 'exact', path: '/seekfree-api/config', handler: route('GET', async (a, req) => {
+      const url = new URL(req.url, 'http://x')
+      return uiConfigView(Number(url.searchParams.get('after') || -1))
+    }) })
+    webServer.register({ kind: 'exact', path: '/seekfree-api/config/set', handler: route('POST', async (a) => {
+      const source = (a && a.source) || 'agent'
+      const patch = (a && a.config) || a || {}
+      const r = updateUiConfig(patch, source)
+      return r
     }) })
   })
 

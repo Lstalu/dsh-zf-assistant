@@ -1,7 +1,7 @@
 {
   "name": "dsh-zf-assistant",
   "description": "内置智能串口助手：经 WiFi(TCP/UDP) 或串口与单片机收发数据，逐帧解析，实时显示多通道示波器/图像/hex 日志，并支持 AI 自动化调参（mcu_* 工具）。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -25,9 +25,13 @@
       "platform": "web"
     }
   },
+  "scripts": {
+    "test": "node --test test/protocol.test.mjs test/serial.test.mjs test/integration.mjs test/tool-output.test.mjs test/client-module.test.mjs && node test/scope-store.smoke.mjs",
+    "test:smoke": "node test/scope-store.smoke.mjs"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": "^0.1.0-rc.7 || >=0.2.0-0 <0.3.0"
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.5 <0.4.0"
   },
   "keywords": [
     "deepseek-harness",

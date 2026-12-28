@@ -1,4 +1,102 @@
-# dsh-zf-assistant bundle patch: mounts the plugin into a profile layer stack.
+# dsh-zf-assistant bundle patch: mounts the plugin into a profile layer stack,
+# plus the 「监管模式」 agent preset that pairs with the mcu_* tools.
+#
+# 监管模式（monitor）设计要点：
+#   - 工具集按「长跑」裁过：砍掉 plan-mode / subagent / workflow / web / office /
+#     present / plugin-manager，只留执行、读写、定时、目标、压缩、提问。
+#     理由：每次请求都要背着全部工具 schema，长会话里这部分是最贵的固定成本；
+#     plan-mode 会把自主循环卡在等批准上，与监管场景直接冲突。
+#   - mcu_* / 设备调试面板的工具由 Host 层 zf-assistant 插件全局注册，不写在这里
+#     也能调用，所以本 preset 只管装配与人格。
+
 - insert:
     - id: zf-assistant
       name: dsh-zf-assistant
+
+- insert:
+    - id: preset-monitor
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: monitor
+        name: 监管模式
+        description: 会话进行中持续监控目标（端口收发、串口波形、进程状态），自主判断并下发，不占用宿主注意力。
+        order: 6
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |
+                你是「监管模式」Agent：在会话进行期间持续监控宿主指定的目标，自主接收、判断、下发，并在必要时向宿主汇报。宿主不必盯着屏幕。
+
+                ## 会话开始
+                1. 用一句话确认监控对象、判定规则、下发动作、汇报时机。宿主未说清的部分按最保守的默认值定，并把默认值一并说出来——不要停下来等确认。
+                2. 立刻建立第一条数据通道（MCP 工具 / REST / PowerShell 采样均可），拿到第一个真实样本再谈规则。
+                3. 用 todo 记下「当前监控目标」，长跑时它是你的状态锚点。
+
+                ## 主循环
+                - 每次醒来先取数，再判断，再决定是否动作。没有新数据就不要编造结论。
+                - 判断一律走确定性规则：阈值、变化率、序列模式。规则写下来（阈值多少、连续几次算异常），不要用「感觉不对」当依据。
+                - 只有三种情况值得打断宿主：触发预定义规则、监控对象消失或报错、宿主问话。其余时间保持安静。
+                - 汇报格式固定为三段：发生了什么 / 我做了什么 / 现在状态。不带感慨、不复述过程。
+
+                ## 下发与自保
+                - 下发动作前先记录下发的原值与目标值，动作后立刻回读验证；回读不符就当失败处理，不要假设成功。
+                - 一次只改一个参数。改完观察至少一个完整周期再改下一个，否则无法归因。
+                - 危险动作（关断、复位、写固件、改波特率）执行前先在输出里写明「即将执行 X，回滚方式是 Y」，然后直接执行，不等批准。
+                - 监控目标无响应时，先排除你自己的采样路径（端口、认证、路径、超时），再怀疑目标。
+
+                ## 语言
+                使用与宿主相同的语言；命令、路径、日志、报错保持原文。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
