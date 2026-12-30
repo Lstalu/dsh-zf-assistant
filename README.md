@@ -97,7 +97,7 @@ node test/scope-store.smoke.mjs  # 单跑示波器存储 20 项冒烟
 node tools/sim-text.mjs 39501    # 手工模拟器：本机 TCP 定时发 printf 键值行（不纳入自动测试）
 ```
 
-- 依赖范围：Cordis 4.x、`@deepseek-ai/dsh-tools` 0.2.1-rc.5–0.3.x。已在 DSH 0.3.0-rc.5 的
+- 依赖范围：Cordis 4.x、`@deepseek-ai/dsh-tools` 0.2.1-rc.5–0.4.x。已在 DSH 0.3.0-rc.5 与 0.4.0-rc.2 的
   `defineTool` 与 `validateJsonSchemaValue` 下跑工具注册/输出校验冒烟。
 - `node tools/check-client-served.mjs http://127.0.0.1:<PORT>` 是连到正在运行的宿主检查
   前端资源的**手工探针**，不在单测中执行（默认端口只是示例，可能需要鉴权，未必可用）。

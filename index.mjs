@@ -576,50 +576,53 @@ function apply(ctx) {
         json(res, { ok: false, message: String(err && err.message || err) })
       }
     }
-    webServer.register({ kind: 'exact', path: '/seekfree-api/status', handler: route('GET', async () => status()) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/connect', handler: route('POST', async (a) => connect(a)) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/disconnect', handler: route('POST', async () => disconnect()) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/send', handler: route('POST', async (a) => send(a)) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/poll', handler: route('GET', async (a, req) => {
+    // DSH 0.4 的 webServer.register 只返回 disposer；交还 webCtx.effect，
+    // 插件热重载或停用时才能摘掉旧路由，避免同路径重复注册。
+    const registerRoute = (spec) => webCtx.effect(() => webServer.register(spec), `dsh-zf-assistant.route.${spec.path}`)
+    registerRoute({ kind: 'exact', path: '/seekfree-api/status', handler: route('GET', async () => status()) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/connect', handler: route('POST', async (a) => connect(a)) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/disconnect', handler: route('POST', async () => disconnect()) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/send', handler: route('POST', async (a) => send(a)) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/poll', handler: route('GET', async (a, req) => {
       const url = new URL(req.url, 'http://x')
       const n = Number(url.searchParams.get('n') || 500)
       return { ok: true, status: status(), waves: state.buffer.window(n), image: state.buffer.getImage() }
     }) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/read-wave', handler: route('GET', async (a, req) => {
+    registerRoute({ kind: 'exact', path: '/seekfree-api/read-wave', handler: route('GET', async (a, req) => {
       const url = new URL(req.url, 'http://x')
       return readWave({ range: url.searchParams.get('range'), channels: url.searchParams.get('channels') })
     }) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/capture-img', handler: route('GET', async () => captureImg()) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/list-ports', handler: route('GET', async () => listPorts()) })
-  webServer.register({ kind: 'exact', path: '/seekfree-api/list-ips', handler: route('GET', async () => listIps()) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/console', handler: route('GET', async (a, req) => {
+    registerRoute({ kind: 'exact', path: '/seekfree-api/capture-img', handler: route('GET', async () => captureImg()) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/list-ports', handler: route('GET', async () => listPorts()) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/list-ips', handler: route('GET', async () => listIps()) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/console', handler: route('GET', async (a, req) => {
       const url = new URL(req.url, 'http://x')
       return consoleDump(Number(url.searchParams.get('n') || 100))
     }) })
     // 前端示波器「加载数据」把波形推上来；助手也走同一入口推送监控片段。
     // 同名覆盖、seq 递增，前端据 seq 判断有无新数据（避免每 1.5s 重绘打断缩放）。
-    webServer.register({ kind: 'exact', path: '/seekfree-api/scope/import', handler: route('POST', async (a) => {
+    registerRoute({ kind: 'exact', path: '/seekfree-api/scope/import', handler: route('POST', async (a) => {
       return scopeStore.importWaves((a && a.name) || 'scope.csv', (a && a.waves) || [], (a && a.from) || 'client')
     }) })
     // 前端轮询：只回 seq 头，seq 变了才带点数据（否则每秒几 MB）
-    webServer.register({ kind: 'exact', path: '/seekfree-api/scope/latest', handler: route('GET', async (a, req) => {
+    registerRoute({ kind: 'exact', path: '/seekfree-api/scope/latest', handler: route('GET', async (a, req) => {
       const url = new URL(req.url, 'http://x')
       return scopeStore.head(Number(url.searchParams.get('after') || -1), Number(url.searchParams.get('sample') || 0))
     }) })
     // 兼容旧入口：最近一份的完整摘要（含每通道统计）
-    webServer.register({ kind: 'exact', path: '/seekfree-api/scope/imported', handler: route('GET', async (a, req) => {
+    registerRoute({ kind: 'exact', path: '/seekfree-api/scope/imported', handler: route('GET', async (a, req) => {
       const url = new URL(req.url, 'http://x')
       return scopeSummary(Number(url.searchParams.get('sample') || 0), url.searchParams.get('name') || '')
     }) })
     // 列出所有已导入/已推送的波形（名字、来源、点数、时间、序号）
-    webServer.register({ kind: 'exact', path: '/seekfree-api/scope/list', handler: route('GET', async () => scopeStore.list()) })
+    registerRoute({ kind: 'exact', path: '/seekfree-api/scope/list', handler: route('GET', async () => scopeStore.list()) })
     // 面板 UI 配置：GET 拿当前副本（?after=ver 只回变更），POST 由前端或 agent 写入。
     // 前端每次改下拉框也会 POST 回来，宿主侧永远是最后一份权威副本。
-    webServer.register({ kind: 'exact', path: '/seekfree-api/config', handler: route('GET', async (a, req) => {
+    registerRoute({ kind: 'exact', path: '/seekfree-api/config', handler: route('GET', async (a, req) => {
       const url = new URL(req.url, 'http://x')
       return uiConfigView(Number(url.searchParams.get('after') || -1))
     }) })
-    webServer.register({ kind: 'exact', path: '/seekfree-api/config/set', handler: route('POST', async (a) => {
+    registerRoute({ kind: 'exact', path: '/seekfree-api/config/set', handler: route('POST', async (a) => {
       const source = (a && a.source) || 'agent'
       const patch = (a && a.config) || a || {}
       const r = updateUiConfig(patch, source)
